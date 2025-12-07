@@ -579,12 +579,12 @@ for i in range(5000):
 
     loss = loss_fn(y_pred, y_train)
     loss.backward()
-
+    
     optimizer.step()
     optimizer.zero_grad()
 
     if i % 1000 == 0:
-        print(f"Step {i} | | |I | || | |_: {loss} ") 
+        print(f"Step {i} Loss: {loss} ") 
 print(loss)
 
 
@@ -701,9 +701,9 @@ plot_precision_recall_curve(y_valid, y_pred_valid_score)
 # Zapisane matematycznie MLP to:
 #
 # $\large
-# h_1 = f_1(x) \\
-# h_2 = f_2(h_1) \\
-# h_3 = f_3(h_2) \\
+# h_1 = f_1(x),\ \\
+# h_2 = f_2(h_1),\ \\
+# h_3 = f_3(h_2)\ \\
 # ... \\
 # h_n = f_n(h_{n-1})
 # $
@@ -713,8 +713,8 @@ plot_precision_recall_curve(y_valid, y_pred_valid_score)
 # Załóżmy, że uczymy się na danych $x$ o jednym wymiarze (dla uproszczenia wzorów) oraz nie mamy funkcji aktywacji, czyli wykorzystujemy tak naprawdę aktywację liniową $f(x) = x$. Zobaczmy jak będą wyglądać dane przechodząc przez kolejne warstwy:
 #
 # $\large
-# h_1 = f_1(xw_1) = xw_1 \\
-# h_2 = f_2(h_1w_2) = xw_1w_2 \\
+# h_1 = f_1(xw_1) = xw_1,\ \\
+# h_2 = f_2(h_1w_2) = xw_1w_2\ \\
 # ... \\
 # h_n = f_n(h_{n-1}w_n) = xw_1w_2...w_n
 # $
@@ -774,6 +774,7 @@ class MLP(nn.Module):
             nn.ReLU(),
             nn.Linear(128, 1)
         )
+        
     def forward(self, x):
         return self.model(x)
         
@@ -885,9 +886,34 @@ def evaluate_model(
     loss_fn: nn.Module,
     threshold: Optional[float] = None
 ) -> Dict[str, float]:
-    # implement me!
-    # your_code
+    model.eval()
+    with torch.no_grad():
+        # Get raw logits for loss calculation (BCEWithLogitsLoss expects logits, not probabilities)
+        y_pred_logits = model(X)
+        y_pred_score = model.predict_proba(X)
+        
+        # Calculate loss using raw logits
+        loss = loss_fn(y_pred_logits, y)
+        
+        precisions, recalls, thresholds = precision_recall_curve(y, y_pred_score)
+        
+        if threshold is None:
+            optimal_idx, threshold = get_optimal_threshold(precisions, recalls, thresholds) 
+        
+        y_pred = model.predict(X, threshold)
+        
+        precision = precision_score(y, y_pred)
+        recall = recall_score(y, y_pred)
+        f1 = f1_score(y, y_pred)
+        auroc = roc_auc_score(y, y_pred_score)
 
+        return {
+            "loss": loss.item(),
+            "AUROC": auroc,
+            "precision": precision,
+            "recall": recall,
+            "F1-score": f1
+        }
 
 
 # %% tags=["ex"]
@@ -912,12 +938,18 @@ class RegularizedMLP(nn.Module):
     def __init__(self, input_size: int, dropout_p: float = 0.5):
         super().__init__()
 
-        # implement me!
-        # your_code
+        self.model = nn.Sequential(
+            nn.Linear(input_size, 256),
+            nn.ReLU(),
+            nn.Dropout(dropout_p),
+            nn.Linear(256, 128),
+            nn.ReLU(),
+            nn.Dropout(dropout_p),
+            nn.Linear(128, 1)
+        )
     
     def forward(self, x):
-        # implement me!
-        # your_code
+        return self.model(x)
 
     def predict_proba(self, x):
         return sigmoid(self(x))
@@ -1040,14 +1072,30 @@ for epoch_num in range(max_epochs):
     # note that we are using DataLoader to get batches
     for X_batch, y_batch in train_dataloader:
         # model training
-        # implement me!
-        # your_code
+        y_pred = model(X_batch)
+        loss = loss_fn(y_pred, y_batch)
+        loss.backward()
+        optimizer.step()
+        optimizer.zero_grad()
     
     # model evaluation, early stopping
-    # implement me!
-    # your_code
+    valid_metrics = evaluate_model(model, X_valid, y_valid, loss_fn)
     
-    print(f"Epoch {epoch_num} train loss: {loss.item():.4f}, eval loss {valid_metrics['loss']}")
+    if valid_metrics['loss'] < best_val_loss:
+        best_val_loss = valid_metrics['loss']
+        best_model = deepcopy(model)
+        # Get optimal threshold from validation set
+        precisions, recalls, thresholds = precision_recall_curve(y_valid, model.predict_proba(X_valid))
+        _, best_threshold = get_optimal_threshold(precisions, recalls, thresholds)
+        steps_without_improvement = 0
+    else:
+        steps_without_improvement += 1
+        
+    if steps_without_improvement >= early_stopping_patience:
+        print(f"Early stopping at epoch {epoch_num}")
+        break
+    
+    print(f"Epoch {epoch_num} train loss: {loss.item():.4f}, eval loss {valid_metrics['loss']:.4f}")
 
 
 # %% tags=["ex"]
@@ -1094,8 +1142,17 @@ class NormalizingMLP(nn.Module):
     def __init__(self, input_size: int, dropout_p: float = 0.5):
         super().__init__()
 
-        # implement me!
-        # your_code
+        self.model = nn.Sequential(
+            nn.Linear(input_size, 256),
+            nn.Dropout(p=dropout_p),
+            nn.ReLU(),
+            nn.BatchNorm1d(),
+            nn.Linear(256, 128),
+            nn.Dropout(p=dropout_p),
+            nn.ReLU(),            
+            nn.BatchNorm1d(),
+            nn.Linear(128,1)
+        )
     
     def forward(self, x):
         return self.mlp(x)
@@ -1108,16 +1165,63 @@ class NormalizingMLP(nn.Module):
         return (y_pred_score > threshold).to(torch.int32)
 
 
+# %% tags=["ex"]
+from copy import deepcopy
+
+from torch.utils.data import DataLoader
+
+learning_rate = 1e-3
+dropout_p = 0.5
+l2_reg = 1e-4
+batch_size = 128
+max_epochs = 300
+
+early_stopping_patience = 4
+
+model = RegularizedMLP(
+    input_size=X_train.shape[1], 
+    dropout_p=dropout_p
+)
+optimizer = torch.optim.SGD(
+    model.parameters(), 
+    lr=learning_rate, 
+    weight_decay=l2_reg
+)
+loss_fn = torch.nn.BCEWithLogitsLoss()
+
+train_dataset = MyDataset(X_train, y_train)
+train_dataloader = DataLoader(train_dataset, batch_size=batch_size)
+
+steps_without_improvement = 0
+
+best_val_loss = np.inf
+best_model = None
+best_threshold = None
 
 # %% tags=["ex"]
-# define all the hyperparameters
-# your_code
-
-
-# %% tags=["ex"]
-# training loop
-# your_code
-
+for epoch_num in range(max_epochs):
+    model.train()
+    
+    # note that we are using DataLoader to get batches
+    for X_batch, y_batch in train_dataloader:
+        # model training
+        y_pred = model.forward(X_batch)
+        loss = loss_fn(y_pred, y_batch)
+        loss.backward()
+        optimizer.step()
+        optimizer.zero_grad()
+    
+    # model evaluation, early stopping
+    valid_metrics = evaluate_model(model, X_valid, y_valid, loss_fn)
+    if valid_metrics['loss'] < best_val_loss:
+        best_model = deepcopy(model)
+        best_val_loss = valid_metrics['loss']
+        steps_without_improvement = 0
+    else:
+        steps_without_improvement += 1
+        if steps_without_improvement == early_stopping_patience:
+            break
+    print(f"Epoch {epoch_num} train loss: {loss.item():.4f}, eval loss {valid_metrics['loss']}")
 
 
 # %% tags=["ex"]
@@ -1273,3 +1377,15 @@ print(test_res)
 # - [Using Optuna to Optimize PyTorch Hyperparameters](https://medium.com/pytorch/using-optuna-to-optimize-pytorch-hyperparameters-990607385e36)
 
 # %% tags=["ex"]
+patience = 10
+epochs = 300
+
+class MLP(nn.Model):
+    def __init__(self):
+        self.model = nn.Sequential(
+            nn.Linear(input_size, N),
+            nn.ReLU(),
+            nn.Linear(N, N//2),
+            nn.ReLU(),
+            nn.Linear(N//2, 1),
+        )
